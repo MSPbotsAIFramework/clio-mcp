@@ -146,8 +146,12 @@ class GatewayCredentialsMiddleware:
             request_id_var.reset(rid_token)
 
 
-def create_mcp_server(settings: Settings | None = None) -> FastMCP:
-    """Build the FastMCP server and register every tool."""
+def create_mcp_server(settings: Settings | None = None, check_grant=None) -> FastMCP:
+    """Build the FastMCP server and register every tool.
+
+    check_grant(tool_name) -> bool is the single grant gate for the spec-generated tools
+    (all off by default: without it none of them is registered).
+    """
     mcp = EnvelopeFastMCP(
         name="clio-mcp",
         instructions=INSTRUCTIONS,
@@ -163,5 +167,14 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
 
     for module in (navigation, matters, contacts, activities, communications, tasks, documents, calendar_entries, bills):
         module.register(mcp, client_factory)
+
+    from .api_client import ClioClient, SpecClient
+    from .tools import generated
+
+    def spec_client_factory() -> SpecClient | None:
+        client = client_factory()
+        return SpecClient(client) if client is not None else None
+
+    generated.register(mcp, spec_client_factory, check_grant=check_grant)
 
     return mcp
