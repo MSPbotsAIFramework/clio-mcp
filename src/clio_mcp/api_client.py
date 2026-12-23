@@ -185,22 +185,34 @@ class ClioClient:
     async def patch(self, path: str, data: dict[str, Any], params: dict[str, Any] | None = None) -> Any:
         return await self.request("PATCH", path, params=params, body={"data": data})
 
-    async def request(self, method: str, path: str, params: dict[str, Any] | None = None, body: Any = None) -> Any:
+    async def request(
+        self,
+        method: str,
+        path: str,
+        params: dict[str, Any] | None = None,
+        body: Any = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> Any:
         """Call ``{base}/{path}.json``; on 401 refreshes the access token once and retries."""
         if not self._token:
             await self.refresh()
-        resp = await self._send(method, path, params, body)
+        resp = await self._send(method, path, params, body, extra_headers)
         if resp.status_code == 401 and self.can_refresh and not self._refreshed:
             await self.refresh()
-            resp = await self._send(method, path, params, body)
+            resp = await self._send(method, path, params, body, extra_headers)
         if resp.status_code >= 400:
             raise ClioError(resp.status_code, _error_message(resp, path))
         return _parse_body(resp)
 
-    async def _send(self, method: str, path: str, params: dict[str, Any] | None, body: Any) -> httpx.Response:
+    async def _send(
+        self, method: str, path: str, params: dict[str, Any] | None, body: Any, extra_headers: dict[str, str] | None = None
+    ) -> httpx.Response:
         url = f"{self.base_url}/{path.strip('/')}.json"
         query = _query(params)
         headers = {"Authorization": f"Bearer {self._token}", "Accept": "application/json"}
+        for k, v in (extra_headers or {}).items():  # spec-declared headers only (e.g. X-API-VERSION); never auth/content headers
+            if k.lower() not in ("authorization", "accept", "content-type", "content-length", "host"):
+                headers[k] = v
         started = time.monotonic()
         attempt = 0
         while True:
@@ -234,6 +246,31 @@ class ClioClient:
                 raise error
             assert resp is not None
             return resp
+
+
+class SpecClient:
+    """Adapter the spec-generated tools (tools/generated.py) call: ``request(method, path, params=, json_body=, headers=)``.
+
+    Spec paths look like ``/activities/{id}.json``; ClioClient adds the ``/api/v4`` base and the
+    ``.json`` suffix itself, so the suffix is stripped here. Credentials stay in ClioClient.
+    """
+
+    def __init__(self, client: "ClioClient"):
+        self._client = client
+
+    async def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_body: Any = None,
+        headers: dict[str, str] | None = None,
+        side_effect: bool = False,
+    ) -> Any:
+        if path.endswith(".json"):
+            path = path[: -len(".json")]
+        return await self._client.request(method, path, params=params, body=json_body, extra_headers=headers)
 
 
 def _query(params: dict[str, Any] | None) -> list[tuple[str, str]]:
