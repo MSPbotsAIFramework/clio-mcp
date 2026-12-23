@@ -240,3 +240,12 @@ def test_order_enums_hide_withheld_fields_with_direction_suffix():
             for v in p.get("enum") or []:
                 if isinstance(v, str) and o["cls"] in ("read", "restricted_read"):
                     assert not G.DROP_PATTERN.search(re.sub(r"\((asc|desc)\)$", "", v.lstrip("+-"))), (o["name"], v)
+
+
+async def test_write_non_json_200_is_unknown_and_read_is_unchanged():
+    html = httpx.Response(200, headers={"content-type": "text/html"}, content=b"<html>login</html>")
+    app, net = make_app(lambda r: html)
+    err = json.loads(await call(app, "clio_note_update", {"id": 1, "body": {"data": {}}}))["error"]
+    assert len(net.requests) == 1 and err["retryable"] is False and "may have been made" in err["message"]
+    client = ClioClient(ClioCredentials(access_token="t"), http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda r: html)))
+    assert await client.get("practice_areas") == {"raw_response": "<html>login</html>"}

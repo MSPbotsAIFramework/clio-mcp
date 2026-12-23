@@ -479,6 +479,8 @@ def _build_fn(op, client_factory, check_grant, guard=None, shape=None):
             return error_envelope(code, msg, st == 429 or again, st)
         if is_write and op["name"] in ACK_ID and not (isinstance(data, dict) and data.get(ACK_KEY) not in (None, "")):
             return error_envelope("upstream_error", "The vendor answered without the id of the record. " + UNKNOWN, False)
+        if is_write and isinstance(data, dict) and set(data) == {"raw_response"}:  # a 200 that is not JSON confirms nothing
+            return error_envelope("upstream_error", "The vendor answered with something that is not JSON. " + UNKNOWN, False)
         if data is None:
             if is_write:
                 if EMPTY_WRITE_UNKNOWN:  # an empty answer is no confirmation for this vendor

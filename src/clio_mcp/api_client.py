@@ -237,6 +237,11 @@ class ClioClient:
                 raise ClioError(resp.status_code, f"Clio answered {method} {path} with a redirect (HTTP {resp.status_code}).", "unknown")
             if resp.status_code != 204 and not resp.content.strip():
                 raise ClioError(resp.status_code, f"Clio answered {method} {path} with an empty response (HTTP {resp.status_code}).", "unknown")
+            if resp.status_code != 204:
+                try:
+                    resp.json()
+                except ValueError:
+                    raise ClioError(resp.status_code, f"Clio answered {method} {path} with something that is not JSON (HTTP {resp.status_code}).", "unknown") from None
         return _parse_body(resp)
 
     async def _send(
