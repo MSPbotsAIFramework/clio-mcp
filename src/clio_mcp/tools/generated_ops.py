@@ -19797,12 +19797,11 @@ OPS = [{'name': 'clio_activity_index',
 
 # ---------------------------------------------------------------------------------------------------------
 # Curation (hand-written; re-apply after regenerating the table above).
-# Only plain reads are registered (SERVED in generated.py). Reads that return free-form content, personal or
-# money data are restricted_read: kept here, never registered. Every answer has the withheld keys removed.
+# All four classes are registered behind the explicit-tools switch (SERVED in generated.py). Reads that return
+# free-form content, personal or money data are restricted_read. Every answer has the withheld keys removed.
 # ---------------------------------------------------------------------------------------------------------
 import re as _re
 
-CONFIRM = False  # write and delete tools share the administrator's switch; no second confirmation parameter
 UNTESTED = True  # no live Clio account has called any of these yet
 
 # Reads that are not plain: free-form text, rates, custom fields, matter-bound court dates, personal timers.
@@ -19827,12 +19826,15 @@ DROP_PATTERN = (
     r"|token|secret|passw|api[_\- ]?key|access[_\- ]?key|private[_\- ]?key|license[_\- ]?key"
     r"|request[_\- ]?body|automation[_\- ]?params|uri[_\- ]?params|connection[_\- ]?string"
     r"|(^|[_\- ])(command|script|trace|logs?)([_\- ]|$)"
-    r"|e[_\- ]?mail|phone|mobile|user[_\- ]?name|(^|[_\- ])login"
+    r"|^address$|website|signing[_\- ]?key|e[_\- ]?mail|phone|mobile|user[_\- ]?name|(^|[_\- ])login"
     r"|account[_\- ]?number|routing|iban|swift|(^|[_\- ])(ssn|tin|ein)([_\- ]|$)|tax[_\- ]?(id|number)|birth|street|postal|zip"
 )
 _DROP = _re.compile(DROP_PATTERN, _re.IGNORECASE)
 _RATE_PARAM = _re.compile(r"(^|_)rates?(_|$)", _re.IGNORECASE)
-_PERSONAL_PARAM = _re.compile(r"e-?mail|phone|address", _re.IGNORECASE)
+_PERSONAL_PARAM = _re.compile(r"e-?mail|phone|address|\bnotes?\b|\bbody\b|balance", _re.IGNORECASE)
+# their whole content is withheld contact data (values come back under plain "address" / "number")
+EXCLUDED = {"clio_email_address_index": "returns only email addresses, which are withheld",
+            "clio_phone_number_index": "returns only phone numbers, which are withheld"}
 
 _BOILERPLATE = _re.compile(
     r"\s*Outlines the parameters(, optional and required,)?( and data fields)? used when [^.]*\.?|\s*See (response|the) samples?[^.]*\.?", _re.IGNORECASE)
@@ -19879,12 +19881,12 @@ def _curate() -> None:
                 p["desc"] = _FIELDS_DESC
             elif p["wire"] == "order":
                 p["desc"] = "Sort field with direction, for example id(asc). Fields that are withheld cannot be used."
-        if op["cls"] == "read":
+        if op["cls"] in ("read", "restricted_read"):
             op["params"] = [p for p in op["params"] if (p["wire"] == "page_token" or not _DROP.search(p["wire"])) and not _RATE_PARAM.search(p["wire"])
                             and not _PERSONAL_PARAM.search(p["desc"] or "")]
             for p in op["params"]:
                 if p.get("enum"):
-                    p["enum"] = [v for v in p["enum"] if not (isinstance(v, str) and _DROP.search(v.lstrip("+-")))]
+                    p["enum"] = [v for v in p["enum"] if not (isinstance(v, str) and _DROP.search(_re.sub(r"\((asc|desc)\)$", "", v.lstrip("+-"))))]
         b = op["body"]
         if b and b["kind"] == "json":
             b["desc"] = 'JSON object {"data": {...}} holding the record fields; see the Clio API reference for the field names.'

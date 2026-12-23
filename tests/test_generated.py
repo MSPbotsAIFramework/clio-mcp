@@ -96,7 +96,7 @@ def _no_sleep(monkeypatch):
 FACTORY = (lambda: SpecClient(ClioClient(ClioCredentials(access_token='t'))))
 EXTRA = []  # auth/token calls a vendor client makes before each request
 EXPECT = (lambda p: '/api/v4' + p)
-BY = {o["name"]: o for o in OPS}
+BY = {o["name"]: o for o in OPS if o["name"] not in G.EXCLUDED}
 
 
 def _val(p):
@@ -273,7 +273,7 @@ async def test_network_error_returns_envelope(monkeypatch, exc_cls):
 async def test_registry_complete_and_unique():
     app = _app()
     names = await _names(app)
-    assert len(OPS) == len(BY)
+    assert len(OPS) == len(BY) + len(G.EXCLUDED)
     assert set(BY) <= set(names)
 
 

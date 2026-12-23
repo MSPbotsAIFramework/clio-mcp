@@ -15,6 +15,7 @@ from clio_mcp import __main__ as entry
 from clio_mcp.__main__ import build_http_app
 from clio_mcp.server import create_mcp_server
 from clio_mcp.tools import explicit
+from clio_mcp.tools import generated as G
 from clio_mcp.tools.generated_ops import OPS
 from test_generated import _args
 
@@ -60,7 +61,7 @@ def tools(result):
 
 
 def _served(cls):
-    return [op["name"] for op in OPS if op["cls"] == cls]
+    return [op["name"] for op in OPS if op["cls"] == cls and op["name"] not in G.EXCLUDED]
 
 
 def test_listed_only_with_the_header(rpc):
@@ -69,7 +70,7 @@ def test_listed_only_with_the_header(rpc):
     original = {t.name for t in asyncio.run(create_mcp_server().list_tools())}
     assert set(plain) == original  # without the header: exactly the tools there were before
     new = set(opened) - set(plain)
-    assert new == set(_served("read")) and new
+    assert new == {o["name"] for o in OPS if o["name"] not in G.EXCLUDED} and new
     assert all(opened[n]["_meta"][explicit.MARK] is True for n in new)
     assert {n: opened[n] for n in plain} == plain
     assert set(tools(rpc("tools/list"))) == set(plain)
@@ -89,14 +90,14 @@ def test_a_new_tool_runs_with_the_header(rpc):
     assert rpc.sent
 
 
-@pytest.mark.parametrize("cls", ["write", "high_risk", "restricted_read"])
-def test_the_header_does_not_open_writes_or_restricted_reads(rpc, cls):
+@pytest.mark.parametrize("cls", ["read", "restricted_read", "write", "high_risk"])
+def test_every_class_is_closed_without_the_header(rpc, cls):
     names = _served(cls)
-    if not names:
-        pytest.skip(f"no {cls} operations in this vendor")
-    assert not set(names) & set(tools(rpc("tools/list", headers=OPEN)))
-    for name in names:
-        assert rpc("tools/call", {"name": name, "arguments": {"confirm": True}}, OPEN)["isError"]
+    assert names
+    assert not set(names) & set(tools(rpc("tools/list")))
+    assert set(names) <= set(tools(rpc("tools/list", headers=OPEN)))
+    op = next(o for o in OPS if o["cls"] == cls and o["name"] not in G.EXCLUDED)
+    assert rpc("tools/call", {"name": op["name"], "arguments": _args(op)})["isError"]
     assert not rpc.sent
 
 

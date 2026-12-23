@@ -47,8 +47,8 @@ async def call(app, name, args):
 
 
 def test_class_counts_and_flags():
-    assert G.CONFIRM is False and G.UNTESTED is True
-    assert G.SERVED == ("read",)
+    assert G.UNTESTED is True
+    assert G.SERVED == ("read", "restricted_read", "write", "high_risk")
     assert len(OPS) == 330
     assert not any(o["cls"] == "read" and o["method"] != "GET" for o in OPS)
     for short in ("task_index", "text_snippet_index", "custom_field_index", "matter_docket_index"):
@@ -72,9 +72,9 @@ def test_kept_keys(key):
     assert key in json.loads(G.render({"data": [{key: "x"}]}))["data"][0]
 
 
-def test_plain_reads_offer_no_withheld_parameters():
+def test_reads_offer_no_withheld_parameters():
     for o in OPS:
-        if o["cls"] != "read":
+        if o["cls"] not in ("read", "restricted_read"):
             continue
         for p in o["params"]:
             assert p["wire"] == "page_token" or not G.DROP_PATTERN.search(p["wire"]), (o["name"], p["wire"])
@@ -96,7 +96,7 @@ async def test_new_tools_are_off_without_the_header_and_untested_marked():
     G.register(app, lambda: None, check_grant=lambda n: True, guard=GP.guard, shape=GP.shape)
     tools = {t.name: t for t in app._tool_manager.list_tools()}
     assert tools, "plain reads should be registered behind the switch"
-    assert all(o["cls"] == "read" for o in OPS if o["name"] in tools)
+    assert {o["cls"] for o in OPS if o["name"] in tools} == {"read", "restricted_read", "write", "high_risk"}
     for t in tools.values():
         assert t.meta["requiresExplicitGrant"] is True
         assert "[not yet tested with a live account]" in t.description
@@ -222,3 +222,21 @@ def test_order_choices_of_plain_reads_hide_withheld_fields():
 def test_paged_reads_keep_page_token():
     assert all(any(p["wire"] == "page_token" for p in o["params"]) for o in OPS
                if o["cls"] == "read" and any(p["wire"] == "limit" for p in o["params"]))
+
+
+def test_contact_detail_lists_are_not_served_and_values_are_withheld():
+    assert {"clio_email_address_index", "clio_phone_number_index"} <= set(G.EXCLUDED)
+    for key in ("address", "website", "signing_key"):
+        assert G.DROP_PATTERN.search(key), key
+    for o in OPS:
+        for p in o["params"]:
+            if o["cls"] in ("read", "restricted_read"):
+                assert not re.search(r"\b(notes?|body)\b|balance", p["desc"] or "", re.I) or p["wire"] == "page_token", (o["name"], p["wire"])
+
+
+def test_order_enums_hide_withheld_fields_with_direction_suffix():
+    for o in OPS:
+        for p in o["params"]:
+            for v in p.get("enum") or []:
+                if isinstance(v, str) and o["cls"] in ("read", "restricted_read"):
+                    assert not G.DROP_PATTERN.search(re.sub(r"\((asc|desc)\)$", "", v.lstrip("+-"))), (o["name"], v)
