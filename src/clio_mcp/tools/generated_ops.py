@@ -19819,6 +19819,9 @@ DROP_PATTERN = (
     r"cost(?![_\- ]?cent(er|re))|pric(e|ing)|margin|revenue|budget|spend|msrp|markup|discount"
     r"|balance|subtotal|amount|(^|[_\- ])fees?([_\- ]|$)|total[_\- ]?(billed|paid|due|tax|hours?)"
     r"|(hourly|bill|billing|labor|labour|unit|contract|flat|standard)[_\- ]?rates?|^rates?$"
+    r"|(^|[_\- ])(sub[_\- ]?total|total|paid|pending|interest|payments?|profit|write[_\- ]?offs?)([_\- ]|$)|credits?[_\- ]?issued|tax[_\- ]?sum"
+    r"|(^|[_\- ])due(?![_\- ]?(at|date|on))([_\- ]|$)"
+    r"|(default|pay|timekeeper|matter|user|activity|activity[_\- ]?type)[_\- ]?rates?|rate[_\- ]?(card|value|total|per)|(custom|billable)[_\- ]?rates?|^totals$|unpaid|owing|^wip$|grand[_\- ]?total"
     r"|custom[_\- ]?(field|attribute|propert)"
     r"|(^|[_\- ])(notes?|comments?|body|html|transcript|agenda)([_\- ]|$)"
     r"|(^|[_\- ])(url|uri)([_\- ]|$)|(url|uri)s?$|external[_\- ]?link|links?$|^links?[_\- ]|href|^(self|next|prev|previous|related)$"
@@ -19826,7 +19829,7 @@ DROP_PATTERN = (
     r"|token|secret|passw|api[_\- ]?key|access[_\- ]?key|private[_\- ]?key|license[_\- ]?key"
     r"|request[_\- ]?body|automation[_\- ]?params|uri[_\- ]?params|connection[_\- ]?string"
     r"|(^|[_\- ])(command|script|trace|logs?)([_\- ]|$)"
-    r"|^address$|website|signing[_\- ]?key|e[_\- ]?mail|phone|mobile|user[_\- ]?name|(^|[_\- ])login"
+    r"|address(es)?$|website|signing[_\- ]?key|e[_\- ]?mail|phone|mobile|user[_\- ]?name|(^|[_\- ])login"
     r"|account[_\- ]?number|routing|iban|swift|(^|[_\- ])(ssn|tin|ein)([_\- ]|$)|tax[_\- ]?(id|number)|birth|street|postal|zip"
 )
 _DROP = _re.compile(DROP_PATTERN, _re.IGNORECASE)
@@ -19882,8 +19885,10 @@ def _curate() -> None:
             elif p["wire"] == "order":
                 p["desc"] = "Sort field with direction, for example id(asc). Fields that are withheld cannot be used."
         if op["cls"] in ("read", "restricted_read"):
-            op["params"] = [p for p in op["params"] if (p["wire"] == "page_token" or not _DROP.search(p["wire"])) and not _RATE_PARAM.search(p["wire"])
-                            and not _PERSONAL_PARAM.search(p["desc"] or "")]
+            # a required or path parameter is never removed: the call would fail or hit the wrong URL
+            op["params"] = [p for p in op["params"] if p.get("req") or p["loc"] == "path" or (
+                (p["wire"] == "page_token" or not _DROP.search(p["wire"])) and not _RATE_PARAM.search(p["wire"])
+                and not _PERSONAL_PARAM.search(p["desc"] or ""))]
             for p in op["params"]:
                 if p.get("enum"):
                     p["enum"] = [v for v in p["enum"] if not (isinstance(v, str) and _DROP.search(_re.sub(r"\((asc|desc)\)$", "", v.lstrip("+-"))))]

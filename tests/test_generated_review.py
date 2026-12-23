@@ -19,7 +19,7 @@ BY = {o["name"]: o for o in OPS}
 ALL = ("read", "restricted_read", "write", "high_risk")
 # Registering all 330 tools per test is slow; the behaviour tests register just these.
 USED = {"clio_contact_create", "clio_matter_update", "clio_task_create", "clio_contact_destroy", "clio_note_update",
-        "clio_note_destroy", "clio_practice_area_index", "clio_practice_area_show"}
+        "clio_note_destroy", "clio_practice_area_index", "clio_practice_area_show", "clio_note_show", "clio_note_index", "clio_rate_table_timekeeper_index"}
 
 
 class Net:
@@ -77,6 +77,8 @@ def test_reads_offer_no_withheld_parameters():
         if o["cls"] not in ("read", "restricted_read"):
             continue
         for p in o["params"]:
+            if p["req"] or p["loc"] == "path":
+                continue
             assert p["wire"] == "page_token" or not G.DROP_PATTERN.search(p["wire"]), (o["name"], p["wire"])
             assert not re.search(r"(^|_)rates?(_|$)", p["wire"]), (o["name"], p["wire"])
 
@@ -231,7 +233,7 @@ def test_contact_detail_lists_are_not_served_and_values_are_withheld():
     for o in OPS:
         for p in o["params"]:
             if o["cls"] in ("read", "restricted_read"):
-                assert not re.search(r"\b(notes?|body)\b|balance", p["desc"] or "", re.I) or p["wire"] == "page_token", (o["name"], p["wire"])
+                assert not re.search(r"\b(notes?|body)\b|balance", p["desc"] or "", re.I) or p["wire"] == "page_token" or p["req"] or p["loc"] == "path", (o["name"], p["wire"])
 
 
 def test_order_enums_hide_withheld_fields_with_direction_suffix():
@@ -249,3 +251,34 @@ async def test_write_non_json_200_is_unknown_and_read_is_unchanged():
     assert len(net.requests) == 1 and err["retryable"] is False and "may have been made" in err["message"]
     client = ClioClient(ClioCredentials(access_token="t"), http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda r: html)))
     assert await client.get("practice_areas") == {"raw_response": "<html>login</html>"}
+
+
+def test_required_and_path_parameters_are_never_filtered_out():
+    by = {o["name"]: o for o in OPS}
+    for name, wire in (("clio_note_show", "id"), ("clio_note_index", "type"), ("clio_rate_table_timekeeper_index", "rate_table_id")):
+        assert any(p["wire"] == wire and p["req"] for p in by[name]["params"]), (name, wire)
+    for o in OPS:
+        names = {p["wire"] for p in o["params"]}
+        assert all(m in names for m in re.findall(r"\{(\w+)\}", o["path"])), o["name"]
+
+
+async def test_note_show_sends_its_id():
+    app, net = make_app(lambda r: httpx.Response(200, json={"data": {"id": 5}}))
+    await call(app, "clio_note_show", {"id": 5})
+    assert "/notes/5.json" in str(net.requests[0].url) and "%7B" not in str(net.requests[0].url)
+
+
+@pytest.mark.parametrize("key", ["total", "sub_total", "non_billable_total", "due", "amount_due", "paid", "pending", "credits_issued",
+                                 "tax_sum", "interest", "payments", "profit", "write_off", "rate_card", "default_rate", "pay_rate", "addresses"])
+def test_money_and_rate_keys_are_withheld(key):
+    assert key not in json.loads(G.render({"data": [{key: 1, "id": 2}]}))["data"][0]
+
+
+@pytest.mark.parametrize("key", ["due_at", "due_date", "quantity_in_hours", "city", "status"])
+def test_dates_and_plain_keys_stay(key):
+    assert key in json.loads(G.render({"data": [{key: "x"}]}))["data"][0]
+
+
+@pytest.mark.parametrize("key", ["custom_rate", "billable_rate", "rate_per_hour", "totals", "unpaid", "owing", "wip"])
+def test_more_rate_and_money_keys_are_withheld(key):
+    assert key not in json.loads(G.render({"data": [{key: 1, "id": 2}]}))["data"][0]
