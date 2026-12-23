@@ -160,11 +160,13 @@ async def test_post_is_not_retried_on_5xx():
     assert len(rec.requests) == 1
 
 
-async def test_post_is_retried_on_429():
-    replies = iter([httpx.Response(429, headers={"Retry-After": "2"}), httpx.Response(201, json={"data": {"id": 9}})])
-    rec = Recorder({"matters": lambda r: next(replies)})
-    assert await _client(rec, TOKEN_ONLY).post("matters", {}) == {"data": {"id": 9}}
-    assert len(rec.requests) == 2
+async def test_post_is_not_retried_on_429_and_says_it_was_not_executed():
+    rec = Recorder({"matters": lambda r: httpx.Response(429, headers={"Retry-After": "2"})})
+    with pytest.raises(ClioError) as err:
+        await _client(rec, TOKEN_ONLY).post("matters", {})
+    assert len(rec.requests) == 1
+    env = json.loads(err.value.to_envelope())["error"]
+    assert env["retryable"] is True and env["message"].startswith("Not executed")
 
 
 async def test_validation_errors_name_the_fields(monkeypatch):

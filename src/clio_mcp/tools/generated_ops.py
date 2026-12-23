@@ -19793,3 +19793,103 @@ OPS = [{'name': 'clio_activity_index',
               'desc': 'The [API minor version](#section/Minor-Versions). Default: latest version.'}],
   'body': None,
   'oid': 'Folder#destroy'}]
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Curation (hand-written; re-apply after regenerating the table above).
+# Only plain reads are registered (SERVED in generated.py). Reads that return free-form content, personal or
+# money data are restricted_read: kept here, never registered. Every answer has the withheld keys removed.
+# ---------------------------------------------------------------------------------------------------------
+import re as _re
+
+CONFIRM = False  # write and delete tools share the administrator's switch; no second confirmation parameter
+UNTESTED = True  # no live Clio account has called any of these yet
+
+# Reads that are not plain: free-form text, rates, custom fields, matter-bound court dates, personal timers.
+_RESTRICTED = frozenset("""
+task_index task_show reminder_index reminder_show text_snippet_index text_snippet_show timer_show
+custom_field_index custom_field_show custom_field_set_index custom_field_set_show
+matter_docket_preview matter_docket_index matter_docket_show
+lauk_civil_certificated_rate_index lauk_civil_controlled_rate_index lauk_criminal_controlled_rate_index
+document_template_index document_template_show document_automation_index document_automation_show
+""".split())
+
+# Keys never returned, at any depth (matched against the lower-case key; "-", "_", " " and camelCase spellings).
+# Cost centres, currency and tax rates stay.
+DROP_PATTERN = (
+    r"cost(?![_\- ]?cent(er|re))|pric(e|ing)|margin|revenue|budget|spend|msrp|markup|discount"
+    r"|balance|subtotal|amount|(^|[_\- ])fees?([_\- ]|$)|total[_\- ]?(billed|paid|due|tax|hours?)"
+    r"|(hourly|bill|billing|labor|labour|unit|contract|flat|standard)[_\- ]?rates?|^rates?$"
+    r"|custom[_\- ]?(field|attribute|propert)"
+    r"|(^|[_\- ])(notes?|comments?|body|html|transcript|agenda)([_\- ]|$)"
+    r"|(^|[_\- ])(url|uri)([_\- ]|$)|(url|uri)s?$|external[_\- ]?link|links?$|^links?[_\- ]|href|^(self|next|prev|previous|related)$"
+    r"|published[_\- ]?id|report[_\- ]?access"
+    r"|token|secret|passw|api[_\- ]?key|access[_\- ]?key|private[_\- ]?key|license[_\- ]?key"
+    r"|request[_\- ]?body|automation[_\- ]?params|uri[_\- ]?params|connection[_\- ]?string"
+    r"|(^|[_\- ])(command|script|trace|logs?)([_\- ]|$)"
+    r"|e[_\- ]?mail|phone|mobile|user[_\- ]?name|(^|[_\- ])login"
+    r"|account[_\- ]?number|routing|iban|swift|(^|[_\- ])(ssn|tin|ein)([_\- ]|$)|tax[_\- ]?(id|number)|birth|street|postal|zip"
+)
+_DROP = _re.compile(DROP_PATTERN, _re.IGNORECASE)
+_RATE_PARAM = _re.compile(r"(^|_)rates?(_|$)", _re.IGNORECASE)
+_PERSONAL_PARAM = _re.compile(r"e-?mail|phone|address", _re.IGNORECASE)
+
+_BOILERPLATE = _re.compile(
+    r"\s*Outlines the parameters(, optional and required,)?( and data fields)? used when [^.]*\.?|\s*See (response|the) samples?[^.]*\.?", _re.IGNORECASE)
+_FIELDS_DESC = "Fields to return, comma separated; nested like client{id,name}. Clio returns only id and etag when it is not set."
+_ARCHIVE = ("archive", "unarchive", "activate", "deactivate")
+
+
+def _summary(op) -> str:
+    text = _BOILERPLATE.sub("", op["summary"] or "").strip()
+    text = _re.sub(r"<br\s*/?>", " ", text)
+    text = _re.split(r"\s+-\s|…", text)[0].strip()  # list markers and cut-off tails left by the generator
+    text = _re.sub(r"\s+", " ", text) or op["name"].removeprefix("clio_").replace("_", " ").capitalize()
+    text = " ".join(_re.split(r"(?<=\.)\s+", text)[:2])  # the generator cut long texts mid-sentence; keep whole sentences
+    if not text.endswith("."):
+        text += "."
+    name, method = op["name"], op["method"]
+    if op["cls"] in ("read", "restricted_read"):
+        return text + (" Paged: limit is at most 50; the answer carries next_page_token when there is more." if any(p["py"] == "limit" for p in op["params"]) else "")
+    if method == "DELETE":
+        if "trash" in text.lower():
+            return text + " It goes to the trash and is not removed for good."
+        if "void" in text.lower():
+            return text + " The bill is deleted or voided, depending on its state; do not assume it can be undone."
+        return text + " Deletes the record in Clio; treat it as not recoverable."
+    if name.endswith("_create"):
+        return text + " Creates a new record in Clio; calling it twice makes two. If the answer is unclear, look for the record before sending again."
+    if method == "PATCH" or name.endswith("_update"):
+        return text + " Changes the record in Clio; only the fields sent change."
+    return text + " Changes live data in Clio; if the answer is unclear, check the record before sending again."
+
+
+def _curate() -> None:
+    for op in OPS:
+        short = op["name"].removeprefix("clio_")
+        if short in _RESTRICTED and op["cls"] == "read":
+            op["cls"] = "restricted_read"
+        op["summary"] = _summary(op)
+        for p in op["params"]:
+            if p["wire"] == "limit":
+                p["desc"] = "Number of records per page. Default 50. Maximum 50."
+            elif p["wire"] == "page_token":
+                p["desc"] = "Page token from next_page_token of the previous answer."
+            elif p["wire"] == "fields":
+                p["desc"] = _FIELDS_DESC
+            elif p["wire"] == "order":
+                p["desc"] = "Sort field with direction, for example id(asc). Fields that are withheld cannot be used."
+        if op["cls"] == "read":
+            op["params"] = [p for p in op["params"] if (p["wire"] == "page_token" or not _DROP.search(p["wire"])) and not _RATE_PARAM.search(p["wire"])
+                            and not _PERSONAL_PARAM.search(p["desc"] or "")]
+            for p in op["params"]:
+                if p.get("enum"):
+                    p["enum"] = [v for v in p["enum"] if not (isinstance(v, str) and _DROP.search(v.lstrip("+-")))]
+        b = op["body"]
+        if b and b["kind"] == "json":
+            b["desc"] = 'JSON object {"data": {...}} holding the record fields; see the Clio API reference for the field names.'
+            if short.endswith(("_create", "_update")):
+                b["req"] = True
+
+
+_curate()

@@ -169,12 +169,14 @@ def create_mcp_server(settings: Settings | None = None, check_grant=None) -> Fas
         module.register(mcp, client_factory)
 
     from .api_client import ClioClient, SpecClient
-    from .tools import generated
+    from .tools import generated, generated_page
 
     def spec_client_factory() -> SpecClient | None:
         client = client_factory()
         return SpecClient(client) if client is not None else None
 
-    generated.register(mcp, spec_client_factory, check_grant=check_grant)
+    generated.register(
+        mcp, spec_client_factory, check_grant=check_grant, guard=generated_page.guard, shape=generated_page.shape
+    )
 
     return mcp

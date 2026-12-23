@@ -14,6 +14,7 @@
 """Async client for the Clio Manage REST API (v4)."""
 
 import asyncio
+import json
 import logging
 import time
 from dataclasses import dataclass
@@ -85,14 +86,35 @@ def classify_status(status_code: int) -> tuple[str, bool]:
     return "upstream_error", True
 
 
+UNKNOWN_PREFIX = "The change may have been made. Check the record before sending it again."
+REFUSED_PREFIX = "Not executed: nothing was changed. Try again in a little while."
+
+
 class ClioError(Exception):
-    def __init__(self, status_code: int, message: str):
+    def __init__(self, status_code: int, message: str, outcome: str | None = None):
         self.status_code = status_code
         self.message = message
+        # For a write: "unknown" = it may have run, "refused" = it did not run (429). None for reads and other 4xx.
+        self.outcome = outcome
         super().__init__(f"Clio API error {status_code}: {message}")
+
+    @property
+    def refused(self) -> bool | None:
+        """Read by tools/generated.py: True when Clio did not run the write, False when it may have."""
+        return None if self.outcome is None else self.outcome == "refused"
+
+    @property
+    def _code(self) -> str | None:
+        """Makes tools/generated.py use to_envelope() for the two write outcomes that need their own wording."""
+        return classify_status(self.status_code)[0] if self.outcome else None
 
     def to_envelope(self) -> str:
         code, retryable = classify_status(self.status_code)
+        if self.outcome:
+            text = f"{UNKNOWN_PREFIX} {self.message}" if self.outcome == "unknown" else f"{REFUSED_PREFIX} {self.message}"
+            env = json.loads(error_envelope(code, text, self.outcome == "refused"))
+            env["error"]["http_status"] = self.status_code
+            return json.dumps(env, ensure_ascii=False, separators=(",", ":"))
         return error_envelope(code, self.message, retryable)
 
 
@@ -200,8 +222,21 @@ class ClioClient:
         if resp.status_code == 401 and self.can_refresh and not self._refreshed:
             await self.refresh()
             resp = await self._send(method, path, params, body, extra_headers)
+        write = _is_write(method)
         if resp.status_code >= 400:
-            raise ClioError(resp.status_code, _error_message(resp, path))
+            outcome = None
+            if write:
+                if resp.status_code == 429:
+                    outcome = "refused"
+                elif resp.status_code >= 500 or resp.status_code in (408, 425):
+                    outcome = "unknown"
+            raise ClioError(resp.status_code, _error_message(resp, path), outcome)
+        if write:
+            # A write is sent once and redirects are not followed: a redirect or an empty 200/201 leaves the result unclear.
+            if 300 <= resp.status_code < 400:
+                raise ClioError(resp.status_code, f"Clio answered {method} {path} with a redirect (HTTP {resp.status_code}).", "unknown")
+            if resp.status_code != 204 and not resp.content.strip():
+                raise ClioError(resp.status_code, f"Clio answered {method} {path} with an empty response (HTTP {resp.status_code}).", "unknown")
         return _parse_body(resp)
 
     async def _send(
@@ -215,6 +250,7 @@ class ClioClient:
                 headers[k] = v
         started = time.monotonic()
         attempt = 0
+        write = _is_write(method)
         while True:
             t0 = time.monotonic()
             resp: httpx.Response | None = None
@@ -233,9 +269,9 @@ class ClioClient:
                 method, path, status, (time.monotonic() - t0) * 1000, attempt,
             )
 
-            # 429 is refused before processing, so any method may retry it; other
-            # failures are retried only for reads, so a write never runs twice.
-            retryable = status == 429 or (method == "GET" and (status == 0 or status >= 500))
+            # A write is sent exactly once, a 429 included (the caller is told it was not executed).
+            # Reads retry a 429 and, for GET, network errors and 5xx.
+            retryable = not write and (status == 429 or (method == "GET" and (status == 0 or status >= 500)))
             if retryable and attempt < _MAX_RETRIES:
                 delay = _retry_delay(resp, attempt)
                 if time.monotonic() - started + delay < _CALL_BUDGET_SECONDS:
@@ -243,6 +279,8 @@ class ClioClient:
                     await asyncio.sleep(delay)
                     continue
             if error is not None:
+                if write:
+                    error.outcome = "unknown"
                 raise error
             assert resp is not None
             return resp
@@ -257,6 +295,8 @@ class SpecClient:
 
     def __init__(self, client: "ClioClient"):
         self._client = client
+        # Set by tools/generated_page.guard for a list call that sent no limit: Clio would answer up to 200 rows.
+        self.default_limit: int | None = None
 
     async def request(
         self,
@@ -270,7 +310,13 @@ class SpecClient:
     ) -> Any:
         if path.endswith(".json"):
             path = path[: -len(".json")]
+        if self.default_limit and method.upper() == "GET" and "limit" not in (params or {}):
+            params = {**(params or {}), "limit": self.default_limit}
         return await self._client.request(method, path, params=params, body=json_body, extra_headers=headers)
+
+
+def _is_write(method: str) -> bool:
+    return method.upper() not in ("GET", "HEAD")
 
 
 def _query(params: dict[str, Any] | None) -> list[tuple[str, str]]:
